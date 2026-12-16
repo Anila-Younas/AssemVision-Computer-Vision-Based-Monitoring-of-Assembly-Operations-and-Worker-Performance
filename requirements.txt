@@ -1,0 +1,8 @@
+streamlit>=1.52
+opencv-python-headless>=4.8
+easyocr>=1.7
+scikit-image>=0.22
+numpy
+pandas
+altair>=5
+pytest

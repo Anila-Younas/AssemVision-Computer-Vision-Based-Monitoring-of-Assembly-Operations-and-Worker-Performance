@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+venv/
+.venv/
+# local database
+db/*.db
+db/*.db-*
+# trained model weights (usually too large for git)
+models/*
+!models/.gitkeep
+# internal records: meeting minutes, transcript, proposal
+docs/project/
