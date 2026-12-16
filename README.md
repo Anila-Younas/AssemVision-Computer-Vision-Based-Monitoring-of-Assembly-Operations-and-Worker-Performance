@@ -25,6 +25,9 @@ The app opens at http://localhost:8501. After the first time, only the last comm
 |---|---|---|
 | 1. Bolt Tightening Check | Click 1, 5, 3, 7, 2, 6, 4, 8 | PASS |
 | | Upload `bolts_circular_fail.csv` | FAIL |
+| | Upload video `bolts_video_star_pass.webm`, "Trained model", run it | PASS |
+| | Upload video `bolts_video_wrong_fail.webm`, "Trained model", run it | FAIL |
+| | Photo: any file in `training/real/` | Boxes around the bolts found |
 | 2. Sealant Bead Check | `sealant_blue_good.png` | PASS |
 | | `sealant_blue_thin.png`, `sealant_blue_gap.png` | FAIL, marked in red |
 | | `sealant_white_*.png` with bead colour set to white | good: PASS, thin: FAIL |
@@ -37,18 +40,29 @@ The app opens at http://localhost:8501. After the first time, only the last comm
 
 ## What is real and what is a placeholder
 
-- **Bolt order:** the pattern check is real. Finding the order in a video is not done yet; the "dummy detector" makes up an order and ignores the video.
+- **Bolt order from video:** a trained YOLOv8n model finds the bolts and the tool, and the order comes from where the tool stays. On 6 real photos it was not trained on it reaches mAP50 0.85 (83% precision, 70% recall), which is a very small test. It misses some rusty bolts. The **tool** was only trained on drawn spanners, and the demo videos are drawn too, so a real video of a worker is still untested.
+- **Dummy detector:** makes up an order and ignores the video. Kept only as a fallback.
 - **Test rig:** the readings are simulated.
 - **Sealant, OCR, QR codes, traceability and history** are real, but have only been tried on synthetic images. Real photos will need threshold tuning.
 - The app does not measure torque and does not identify workers (both are out of scope in the proposal).
 
 **Bolt rule used:** with an even number of bolts, they must be tightened in opposite pairs (1st and 2nd opposite, 3rd and 4th opposite, and so on). With an odd number, every step must jump to one of the two farthest bolts. Check this against Millat's SOP.
 
-## Connecting the trained bolt model
+## The bolt model
 
-1. Put the weights in `models/` (ignored by git).
-2. Fill in `detect_with_trained_model()` in `modules/bolt_detector.py`. It must return `positions` and `order`; the docstring has an outline.
-3. In the app choose Upload video, then "My trained model".
+Training data: 28 real photos (187 labelled bolts, openly licensed, see `training/real/CREDITS.md`) and 450 synthetic images. 22 real photos are used for training and 6 for testing.
+
+To improve it, add your own photos to `training/real/` and their boxes to `photos.json`, then:
+
+```
+pip install -r training/requirements.txt    (in a separate environment)
+python training/make_dataset.py
+python training/train.py
+```
+
+A model trained elsewhere (for example Edge Impulse) also works if it is exported as a YOLOv8-style ONNX file with the classes 0 = bolt and 1 = tool, saved as `models/bolt_model.onnx`. Otherwise change `detect_objects()` in `modules/bolt_detector.py`. Ultralytics YOLO is licensed under AGPL-3.0, so check this before any commercial use.
+
+For videos: keep the camera still and show all the bolts at some point without the tool in front.
 
 ## Folders
 
@@ -56,7 +70,8 @@ The app opens at http://localhost:8501. After the first time, only the last comm
 app/main.py       Streamlit user interface
 modules/          checks: bolts, sealant, OCR/QR, rig simulator
 db/               SQLite code; assemvision.db is created here on first run
-models/           trained model weights go here
+models/           bolt_model.onnx, the trained bolt model
+training/         photos, synthetic image generator and training script
 sample_data/      synthetic test files and the script that makes them
 docs/             research papers (internal records are not in git)
 tests/            python -m pytest

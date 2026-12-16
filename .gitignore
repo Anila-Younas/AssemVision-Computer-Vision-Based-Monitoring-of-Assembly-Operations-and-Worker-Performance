@@ -6,8 +6,11 @@ venv/
 # local database
 db/*.db
 db/*.db-*
-# trained model weights (usually too large for git)
+# model weights: only the one the app uses is kept in git
 models/*
 !models/.gitkeep
+!models/bolt_model.onnx
+training/build/
+*.pt
 # internal records: meeting minutes, transcript, proposal
 docs/project/

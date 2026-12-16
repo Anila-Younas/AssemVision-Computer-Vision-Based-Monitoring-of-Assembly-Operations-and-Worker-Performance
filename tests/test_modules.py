@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from db import database
-from modules import bolt_check, part_ocr, rig_simulator, sealant_check
+from modules import bolt_check, bolt_detector, part_ocr, rig_simulator, sealant_check
 
 SAMPLES = ROOT / "sample_data"
 
@@ -41,6 +41,28 @@ def test_bolt_csv():
     assert order == [3, 1, 4]
     with pytest.raises(ValueError):
         bolt_check.read_bolt_list(io.StringIO("a,b\n1,2\n"))
+
+
+@pytest.mark.parametrize("video, expected", [
+    ("bolts_video_star_pass.webm", [1, 5, 3, 7, 2, 6, 4, 8]),
+    ("bolts_video_wrong_fail.webm", [1, 5, 3, 4, 2, 6, 7, 8]),
+])
+def test_model_reads_order_from_video(video, expected):
+    positions, order, _ = bolt_detector.detect_with_trained_model(SAMPLES / video, 8)
+    assert order == expected
+    assert bolt_check.check_star_pattern(positions, order)["passed"] is ("pass" in video)
+
+
+@pytest.mark.parametrize("wrong", [6, 7, 9])  # 7 are visible while the tool hides one
+def test_model_reports_wrong_bolt_count(wrong):
+    with pytest.raises(ValueError, match="found 8 bolts"):
+        bolt_detector.detect_with_trained_model(SAMPLES / "bolts_video_star_pass.webm", wrong)
+
+
+def test_order_from_tool_path():
+    positions = {1: (0, 0), 2: (10, 0), 3: (10, 10), 4: (0, 10)}
+    path = [None, (0, 0), (0, 1), None, (0, 0), (10, 0), (10, 10), (10, 10), (9, 10), None, None]
+    assert bolt_detector.order_from_tool_path(positions, path) == [1, 3]  # 2 was only passed over
 
 
 @pytest.mark.parametrize("name, colour, closed, thin, gaps, passed", [

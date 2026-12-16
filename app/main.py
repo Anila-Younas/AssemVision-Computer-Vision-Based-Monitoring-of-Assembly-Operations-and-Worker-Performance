@@ -80,10 +80,13 @@ def bolt_tab():
     st.subheader("Bolt tightening check")
     st.caption("Checks that bolts were tightened in a cross (star) order. "
                "It does not measure torque, which a camera cannot see.")
-    source = st.radio("Input", ["Click bolts", "Upload bolt list (CSV)", "Upload video"],
+    source = st.radio("Input", ["Click bolts", "Upload bolt list (CSV)", "Upload video", "Photo (find bolts only)"],
                       horizontal=True, key="bolt_source")
     positions, order, label = {}, [], source
 
+    if source.startswith("Photo"):
+        bolt_photo()
+        return
     if source == "Upload bolt list (CSV)":
         st.caption("Columns: bolt, x, y, order. See sample_data/bolts_star_pass.csv.")
         file = st.file_uploader("Bolt list", type="csv", key="bolt_csv")
@@ -103,7 +106,7 @@ def bolt_tab():
                 st.video(video)
                 method = st.radio(
                     "Get the bolt order from",
-                    ["Me, clicking while I watch", "Dummy detector (demo)", "My trained model"],
+                    ["Trained model", "Me, clicking while I watch", "Dummy detector (demo)"],
                     key="bolt_method")
                 if method.startswith("Me"):
                     positions, order = click_bolts(num_bolts, f"video_{video.file_id}")
@@ -143,8 +146,24 @@ def bolt_tab():
             show_verdict(result["passed"], result["problems"])
 
 
+def bolt_photo():
+    """Show the bolts the model finds in one photo. Nothing is judged or saved."""
+    st.caption("A single photo cannot show the tightening order, so there is no pass or fail here.")
+    file = st.file_uploader("Photo", type=["png", "jpg", "jpeg", "bmp"], key="bolt_photo")
+    if not file:
+        return
+    try:
+        img = sealant_check.load_image(file.getvalue())
+        found = bolt_detector.detect_objects(bolt_detector.load_model(), img)
+    except ValueError as e:
+        st.error(str(e))
+        return
+    st.write(f"**Bolts found:** {sum(o[0] == bolt_detector.BOLT for o in found)}")
+    st.image(cv2.cvtColor(bolt_detector.draw_objects(img, found), cv2.COLOR_BGR2RGB), width=700)
+
+
 def run_trained_model(video, num_bolts):
-    """Run the trained model once per video and keep its answer."""
+    """Run the trained model once per video, keep its answer and show what it saw."""
     inputs = (video.file_id, num_bolts)
     if st.button("Run model on video", key="bolt_model"):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
@@ -154,9 +173,16 @@ def run_trained_model(video, num_bolts):
                 with st.spinner("Looking for bolts..."):
                     remember("model_output", inputs,
                              bolt_detector.detect_with_trained_model(path, num_bolts))
-            except NotImplementedError as e:
-                st.info(str(e))
-    return recall("model_output", inputs) or ({}, [])
+            except ValueError as e:
+                st.error(str(e))
+    output = recall("model_output", inputs)
+    if not output:
+        return {}, []
+    positions, order, picture = output
+    st.image(cv2.cvtColor(picture, cv2.COLOR_BGR2RGB), width=500, caption="What the model found")
+    if not order:
+        st.warning("The model found the bolts, but did not see a tool staying on any of them.")
+    return positions, order
 
 
 # ---------- 2. sealant ----------
