@@ -162,7 +162,7 @@ def test_ring_sealant():
 FACTORY = SAMPLES / "factory"
 
 
-@pytest.mark.skipif(not FACTORY.exists(), reason="plant photos are not in git")
+@pytest.mark.skipif(not FACTORY.exists(), reason="plant photos are missing")
 def test_real_crown_wheel():
     img = cv2.imread(str(FACTORY / "axle_housing_crown_wheel.jpg"))
     assert nut_check.check_nuts(img, 12)["found"] == 12

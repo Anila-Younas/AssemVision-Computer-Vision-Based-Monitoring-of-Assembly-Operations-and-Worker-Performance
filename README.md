@@ -40,7 +40,7 @@ The app opens at http://localhost:8501. After the first time, only the last comm
 | 5. Test Rig Logger | Simulate a fault in 3rd gear, Start, wait 40 s | FAIL, names the 3rd gear |
 | History | All saved checks, with filters and CSV download | |
 
-The plant photos are internal, so they are not on GitHub (`sample_data/factory/` is ignored by git). Without them the "Plant photo" choices do not appear and one test is skipped.
+The plant photos are in `sample_data/factory/`. The full plant video (3 GB) is too large for GitHub and is kept on the team's computers.
 
 ## What is real and what is a placeholder
 
@@ -81,7 +81,7 @@ db/               SQLite code; assemvision.db is created here on first run
 models/           bolt_model.onnx, the trained bolt model
 training/         photos, synthetic image generator and training script
 sample_data/      synthetic test files and the script that makes them
-docs/             research papers (internal records are not in git)
+docs/             research papers, screenshots and project records
 tests/            python -m pytest
 ```
 

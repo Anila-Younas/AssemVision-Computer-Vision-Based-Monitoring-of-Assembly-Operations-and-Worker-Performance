@@ -78,7 +78,7 @@ def line_tab():
     st.subheader("The assembly line, step by step")
     st.caption("From our visit to the Millat tractor assembly plant. Shows what each part is and which check helps there.")
     if not FACTORY.exists():
-        st.info("The plant photos are not in this copy of the project (they are kept off GitHub).")
+        st.info("The plant photos are not in this copy of the project.")
     for number, (name, picture, what, risk, check) in enumerate(STATIONS, 1):
         with st.container(border=True):
             left, right = st.columns([1, 2])
