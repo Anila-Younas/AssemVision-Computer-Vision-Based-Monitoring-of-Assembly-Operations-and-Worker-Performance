@@ -13,7 +13,7 @@ from db import database
 import cv2
 import numpy as np
 
-from modules import (bolt_check, bolt_detector, nut_check, part_ocr, rig_simulator, ring_sealant,
+from modules import (bolt_check, bolt_detector, nut_check, nut_monitor, part_ocr, rig_simulator, ring_sealant,
                      sealant_check)
 
 SAMPLES = ROOT / "sample_data"
@@ -172,3 +172,152 @@ def test_real_crown_wheel():
     cv2.circle(img, (299, 128), 28, (60, 60, 150), -1)
     result = nut_check.check_nuts(img, 12)
     assert result["found"] == 11 and not result["passed"]
+
+
+# ---------- crown wheel monitor ----------
+
+ORDER = nut_monitor.DEFAULT_ORDER
+
+
+def tighten_all(steps, **options):
+    checker = nut_monitor.SequenceChecker(ORDER, **options)
+    return checker, [checker.tighten(s)["status"] for s in steps]
+
+
+@pytest.mark.parametrize("spindles", [1, 2])
+def test_monitor_accepts_the_pattern_from_any_start(spindles):
+    for way in (1, -1):
+        for shift in range(12):
+            turned = [(way * (n - 1) + shift) % 12 + 1 for n in ORDER]
+            checker, statuses = tighten_all(nut_monitor.make_steps(turned, spindles), spindles=spindles)
+            assert set(statuses) == {"ok"} and checker.result()["passed"]
+
+
+def test_monitor_flags_the_first_wrong_nut():
+    # Creeping round in opposite pairs passed the old check. It must not pass here.
+    _, statuses = tighten_all([(1,), (7,), (2,)])
+    assert statuses == ["ok", "ok", "wrong"]
+    _, statuses = tighten_all([(1,), (2,)])
+    assert statuses == ["ok", "wrong"]
+    checker, statuses = tighten_all([(1, 7), (2, 8), (4, 10)], spindles=2)
+    assert statuses == ["ok", "wrong", "ok"]
+    assert checker.log[1]["message"] == "Wrong order: expected nuts 4 + 10, got nuts 2 + 8"
+
+
+def test_monitor_one_mistake_does_not_set_off_alarms_for_the_rest():
+    swapped = [1, 7, 2, 10, 4, 8, 5, 11, 3, 9, 6, 12]  # 4 and 2 changed places
+    checker, statuses = tighten_all([(n,) for n in swapped])
+    assert statuses[2] == "wrong" and statuses.count("wrong") <= 2
+    for mistake in checker.result()["problems"]:  # never "expected nut 8, got nut 8"
+        wanted, got = mistake.split(", got ")
+        assert got not in wanted.split("expected ")[1].split(" or ")
+
+
+def test_monitor_fixed_start_rounds_and_skips():
+    pairs = nut_monitor.make_steps(ORDER, 2)
+    _, statuses = tighten_all([(2, 8)], spindles=2, start_anywhere=False)
+    assert statuses == ["wrong"]
+    checker, statuses = tighten_all(pairs * 2, spindles=2, rounds=2)
+    assert set(statuses) == {"ok"} and checker.finished and checker.result()["passed"]
+    checker, _ = tighten_all(pairs, spindles=2, rounds=2)
+    assert not checker.result()["passed"]
+    checker, statuses = tighten_all(pairs[:5] + pairs[4:5], spindles=2)
+    assert statuses[-1] == "again"
+    assert checker.result()["problems"] == ["Not tightened: nuts 6 + 12"]
+
+
+@pytest.mark.parametrize("nuts", [5, 6, 8, 10])
+def test_monitor_other_wheels(nuts):
+    order = nut_monitor.default_order(nuts)
+    checker = nut_monitor.SequenceChecker(order)
+    assert {checker.tighten((n,))["status"] for n in order} == {"ok"} and checker.result()["passed"]
+    checker = nut_monitor.SequenceChecker(order)
+    assert [checker.tighten((n,))["status"] for n in (1, 2)] == ["ok", "wrong"]
+
+
+def test_monitor_order_text():
+    assert nut_monitor.parse_order("1-7-4-10-2-8-5-11-3-9-6-12") == ORDER
+    for bad in ("1-7-4", "1-1-4-10-2-8-5-11-3-9-6-12", "one-two"):
+        with pytest.raises(ValueError):
+            nut_monitor.parse_order(bad)
+    with pytest.raises(ValueError):
+        nut_monitor.make_steps(list(range(1, 13)), 2)
+
+
+@pytest.mark.parametrize("video, problems", [
+    ("single_correct", []),
+    ("single_wrong_order", ["Wrong order: expected nut 4 or nut 10, got nut 2",
+                            "Wrong order: expected nut 4 or nut 10, got nut 8"]),
+    ("gun_correct", []),
+    ("gun_wrong_order", ["Wrong order: expected nuts 4 + 10, got nuts 2 + 8"]),
+    ("gun_skipped", ["Wrong order: expected nuts 3 + 9, got nuts 6 + 12", "Not tightened: nuts 3 + 9"]),
+])
+def test_monitor_on_demo_videos(video, problems):
+    if not (SAMPLES / f"crown_wheel_{video}.webm").exists():
+        pytest.skip("make the demo videos first: python training/make_gun_videos.py")
+    monitor = nut_monitor.WheelMonitor(bolt_detector.load_model(), spindles=1 if "single" in video else 2)
+    for now, frame in nut_monitor.video_frames(SAMPLES / f"crown_wheel_{video}.webm", realtime=False):
+        monitor.step(frame, now)
+    assert monitor.checker.result()["problems"] == problems
+
+
+@pytest.mark.skipif(not FACTORY.exists(), reason="plant photos are missing")
+def test_monitor_single_gun_with_an_arm_in_the_way():
+    sys.path.insert(0, str(SAMPLES.parent / "training"))
+    import make_gun_videos
+    wheel = cv2.imread(str(FACTORY / "axle_housing_crown_wheel.jpg"))
+    monitor = nut_monitor.WheelMonitor(bolt_detector.load_model(), spindles=1)
+    for i in range(3):
+        monitor.step(wheel, i / 10)
+    right = wrong = 0
+    for nut, place in monitor.nuts.items():
+        for side in np.arange(0, 2 * np.pi, np.pi / 4):  # the worker stands anywhere around it
+            picture = wheel.copy()
+            make_gun_videos.draw_arm(picture, place, 28, side)
+            make_gun_videos.draw_gun(picture, [place], 28, handle=side - np.arctan2(0.3, 1.0))
+            found = monitor._covered_nut({n: monitor._likeness(picture, n) for n in monitor.nuts}, picture)
+            right += found == {nut}
+            wrong += found not in (None, {nut})
+    assert right >= 0.93 * 96 and wrong <= 4, (right, wrong)
+
+
+@pytest.mark.skipif(not FACTORY.exists(), reason="plant photos are missing")
+def test_monitor_bare_hand_is_not_a_tool():
+    sys.path.insert(0, str(SAMPLES.parent / "training"))
+    import make_gun_videos
+    wheel = cv2.imread(str(FACTORY / "axle_housing_crown_wheel.jpg"))
+    counted = {}
+    for tool in ("hand", "gun"):
+        monitor = nut_monitor.WheelMonitor(bolt_detector.load_model(), spindles=1)
+        for i in range(3):
+            monitor.step(wheel, i / 10)
+        picture, place = wheel.copy(), monitor.nuts[1]
+        make_gun_videos.draw_arm(picture, place, 28, 1.2)
+        if tool == "hand":
+            cv2.line(picture, tuple(map(int, place)), (int(place[0] + 25), int(place[1] + 65)), (140, 175, 220), 60)
+        else:
+            make_gun_videos.draw_gun(picture, [place], 28, handle=1.2 - np.arctan2(0.3, 1.0))
+        counted[tool] = [e["nuts"] for i in range(3, 15) if (e := monitor.step(picture, i / 10)[0])]
+    assert counted == {"hand": [], "gun": [[1]]}
+
+
+@pytest.mark.skipif(not FACTORY.exists(), reason="plant photos are missing")
+def test_monitor_ignores_arms_and_notices_the_next_wheel():
+    wheel = cv2.imread(str(FACTORY / "axle_housing_crown_wheel.jpg"))
+    monitor = nut_monitor.WheelMonitor(bolt_detector.load_model())
+    for i in range(3):
+        monitor.step(wheel, i / 10)
+    nuts = monitor.nuts
+    centre = np.mean(list(nuts.values()), axis=0)
+    now = 1.0
+    for angle in np.arange(0, 2 * np.pi, np.pi / 12):      # an arm reaching in from every side
+        for reach in (0.0, 0.6):                           # to the middle, and to the nuts only
+            picture, d = wheel.copy(), np.array([np.cos(angle), np.sin(angle)])
+            a, b = centre + d * 137 * reach, centre + d * 500
+            cv2.line(picture, tuple(map(int, a)), tuple(map(int, b)), (190, 200, 205), 70)
+            for _ in range(10):
+                now += 0.1
+                assert monitor.step(picture, now) == (None, False), (angle, reach)
+    assert not monitor.checker.log
+    gone = [monitor.step(np.full_like(wheel, 90), now + i / 10)[1] for i in range(1, 100)]
+    assert not gone[50] and gone[-1]

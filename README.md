@@ -24,6 +24,9 @@ The app opens at http://localhost:8501. After the first time, only the last comm
 | Tab | Try this (files are in `sample_data/`) | Expected |
 |---|---|---|
 | Assembly Line | Scroll through the stations | What each part is, what can go wrong, which check helps |
+| Crown Wheel Monitor | Demo "Correct order", Start | PASS |
+| | The same with "Single gun" | PASS |
+| | Demo "Wrong order" or "Two nuts skipped", Start | Alarm during the video, then FAIL |
 | 1. Bolt Tightening Check | Photo: pick "Plant photo: crown wheel in the axle housing" | PASS, 12 of 12 nuts |
 | | Click bolts, set the slider to 8, click 1, 5, 3, 7, 2, 6, 4, 8 | PASS |
 | | Upload `bolts_circular_fail.csv` | FAIL |
@@ -44,6 +47,7 @@ The plant photos are in `sample_data/factory/`. The full plant video (3 GB) is t
 
 ## What is real and what is a placeholder
 
+- **Crown Wheel Monitor:** the order check is real and live. The demo videos are the real wheel photo with a **drawn** gun and arm on it (they are not in the repository; make them once with `python training/make_gun_videos.py`), so it is untested on the real gun. It follows the gun by seeing which nuts are covered: two opposite ones for the double gun, the one at the tip of the arm for a single gun. A bare hand on a nut is told apart by its skin colour and not counted. A hand in a glove can still be mistaken for a tool. The order 1-7-4-10-2-8-5-11-3-9-6-12 is temporary, and we assume the two spindles sit on opposite nuts. Both must be confirmed by Millat.
 - **Nut count on real photos:** on 9 frames of one real crown wheel seen from above, all 12 nuts were found. In 3 of those frames each nut was painted over in turn, and all 36 were reported missing. Seen from the side it misses 2 to 4 nuts that are there, so the camera must look from above. All frames show the same part, so other parts are untested.
 - **Round sealant check on real photos:** it marks a part of the line on the real axle housing that is also very faint to the eye. From the side it marks other places too, where studs hide the line. The limits are not agreed with Millat.
 - **Handwritten numbers:** EasyOCR read only 1 of 5 real handwritten numbers correctly. Typing or a QR code is needed for now.
