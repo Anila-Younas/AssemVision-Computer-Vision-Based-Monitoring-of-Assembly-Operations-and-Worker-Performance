@@ -14,3 +14,8 @@ training/build/
 *.pt
 # internal records: meeting minutes, transcript, proposal
 docs/project/
+
+# factory footage: large and internal
+Video Project.mp4
+# pictures cut from that footage
+sample_data/factory/

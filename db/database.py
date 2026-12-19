@@ -32,7 +32,9 @@ CREATE TABLE IF NOT EXISTS rig_readings (
     check_id INTEGER NOT NULL REFERENCES checks(id),
     seconds REAL NOT NULL,
     rpm REAL NOT NULL,
-    noise_db REAL NOT NULL
+    noise_db REAL NOT NULL,
+    gear TEXT,
+    amps REAL
 );
 """
 
@@ -41,6 +43,11 @@ def _connect():
     # ASSEMVISION_DB lets the tests use a separate database file.
     conn = sqlite3.connect(os.environ.get("ASSEMVISION_DB", DEFAULT_PATH))
     conn.executescript(SCHEMA)
+    # Databases made before the gear-by-gear test lack these two columns.
+    have = {row[1] for row in conn.execute("PRAGMA table_info(rig_readings)")}
+    for name, kind in (("gear", "TEXT"), ("amps", "REAL")):
+        if name not in have:
+            conn.execute(f"ALTER TABLE rig_readings ADD COLUMN {name} {kind}")
     return conn
 
 
@@ -68,8 +75,10 @@ def save_rig_run(result, summary, details, readings):
     with closing(_connect()) as conn, conn:
         check_id = _insert_check(conn, "Test rig", result, summary, details)
         conn.executemany(
-            "INSERT INTO rig_readings VALUES (?, ?, ?, ?)",
-            [(check_id, r["seconds"], r["rpm"], r["noise_db"]) for r in readings],
+            "INSERT INTO rig_readings (check_id, seconds, rpm, noise_db, gear, amps)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            [(check_id, r["seconds"], r["rpm"], r["noise_db"], r["gear"], r["amps"])
+             for r in readings],
         )
         return check_id
 

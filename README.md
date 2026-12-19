@@ -2,7 +2,7 @@
 
 AssemVision is a final year project with Millat Tractors. The goal is a computer vision system that recognises assembly steps, checks them against the SOP, and logs missed or incorrect operations.
 
-This repo currently holds a **demo prototype**: a Streamlit app with five simple checks and a history log.
+This repo currently holds a **demo prototype**: a Streamlit app with five simple checks and a history log. The checks follow the real stations of the Millat tractor assembly plant, taken from a video of our plant visit.
 
 ## Run it (Windows, PowerShell)
 
@@ -23,27 +23,35 @@ The app opens at http://localhost:8501. After the first time, only the last comm
 
 | Tab | Try this (files are in `sample_data/`) | Expected |
 |---|---|---|
-| 1. Bolt Tightening Check | Click 1, 5, 3, 7, 2, 6, 4, 8 | PASS |
+| Assembly Line | Scroll through the stations | What each part is, what can go wrong, which check helps |
+| 1. Bolt Tightening Check | Photo: pick "Plant photo: crown wheel in the axle housing" | PASS, 12 of 12 nuts |
+| | Click bolts, set the slider to 8, click 1, 5, 3, 7, 2, 6, 4, 8 | PASS |
 | | Upload `bolts_circular_fail.csv` | FAIL |
-| | Upload video `bolts_video_star_pass.webm`, "Trained model", run it | PASS |
-| | Upload video `bolts_video_wrong_fail.webm`, "Trained model", run it | FAIL |
-| | Photo: any file in `training/real/` | Boxes around the bolts found |
-| 2. Sealant Bead Check | `sealant_blue_good.png` | PASS |
+| | Upload video `bolts_video_star_pass.webm`, 8 bolts, "Trained model", run it | PASS |
+| | Upload video `bolts_video_wrong_fail.webm`, 8 bolts, "Trained model", run it | FAIL |
+| 2. Sealant Bead Check | Round joint: pick "Plant photo: axle housing from above" | FAIL, the faint part at the top is red |
+| | Other bead: `sealant_blue_good.png` | PASS |
 | | `sealant_blue_thin.png`, `sealant_blue_gap.png` | FAIL, marked in red |
 | | `sealant_white_*.png` with bead colour set to white | good: PASS, thin: FAIL |
 | | `sealant_blue_loop_open.png` with "closed loop" ticked | FAIL |
 | 3. Part ID Match | `crown_wheel_4821.png` + `pinion_4821.png` | MATCH |
 | | `crown_wheel_4821.png` + `pinion_7350.png` | MISMATCH |
 | 4. Part Traceability | Upload `part_qr.png`, type a chassis number, link | Row in the table |
-| 5. Test Rig Logger | Tick "noisy gearbox", Start, wait 10 s, Stop and save | FAIL |
+| 5. Test Rig Logger | Simulate a fault in 3rd gear, Start, wait 40 s | FAIL, names the 3rd gear |
 | History | All saved checks, with filters and CSV download | |
+
+The plant photos are internal, so they are not on GitHub (`sample_data/factory/` is ignored by git). Without them the "Plant photo" choices do not appear and one test is skipped.
 
 ## What is real and what is a placeholder
 
+- **Nut count on real photos:** on 9 frames of one real crown wheel seen from above, all 12 nuts were found. In 3 of those frames each nut was painted over in turn, and all 36 were reported missing. Seen from the side it misses 2 to 4 nuts that are there, so the camera must look from above. All frames show the same part, so other parts are untested.
+- **Round sealant check on real photos:** it marks a part of the line on the real axle housing that is also very faint to the eye. From the side it marks other places too, where studs hide the line. The limits are not agreed with Millat.
+- **Handwritten numbers:** EasyOCR read only 1 of 5 real handwritten numbers correctly. Typing or a QR code is needed for now.
+
 - **Bolt order from video:** a trained YOLOv8n model finds the bolts and the tool, and the order comes from where the tool stays. On 6 real photos it was not trained on it reaches mAP50 0.85 (83% precision, 70% recall), which is a very small test. It misses some rusty bolts. The **tool** was only trained on drawn spanners, and the demo videos are drawn too, so a real video of a worker is still untested.
 - **Dummy detector:** makes up an order and ignores the video. Kept only as a fallback.
-- **Test rig:** the readings are simulated.
-- **Sealant, OCR, QR codes, traceability and history** are real, but have only been tried on synthetic images. Real photos will need threshold tuning.
+- **Test rig:** the readings are simulated. The layout (RPM, current, gears 1 to 4) follows the real rig's screen. The RPM per gear comes from the plant video (3rd and 4th were hard to hear), and the noise limit is made up.
+- **Bead width, QR codes, traceability and history** are real code, but have only been tried on synthetic images.
 - The app does not measure torque and does not identify workers (both are out of scope in the proposal).
 
 **Bolt rule used:** with an even number of bolts, they must be tightened in opposite pairs (1st and 2nd opposite, 3rd and 4th opposite, and so on). With an odd number, every step must jump to one of the two farthest bolts. Check this against Millat's SOP.
@@ -68,7 +76,7 @@ For videos: keep the camera still and show all the bolts at some point without t
 
 ```
 app/main.py       Streamlit user interface
-modules/          checks: bolts, sealant, OCR/QR, rig simulator
+modules/          checks: bolts, nuts, sealant, OCR/QR, rig simulator, station guide
 db/               SQLite code; assemvision.db is created here on first run
 models/           bolt_model.onnx, the trained bolt model
 training/         photos, synthetic image generator and training script

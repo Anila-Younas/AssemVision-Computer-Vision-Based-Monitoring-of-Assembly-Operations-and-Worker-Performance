@@ -12,9 +12,13 @@ import pandas as pd
 import streamlit as st
 
 from db import database
-from modules import bolt_check, bolt_detector, part_ocr, rig_simulator, sealant_check
+from modules import (bolt_check, bolt_detector, nut_check, part_ocr, rig_simulator, ring_sealant,
+                     sealant_check)
+from modules.plant_guide import STATIONS
 
-PART_TYPES = ["Gearbox", "Engine", "Crown wheel", "Pinion", "Rear axle", "Hydraulic pump", "Other"]
+PART_TYPES = ["Crown wheel and pinion set", "Rear axle housing", "Gearbox", "Engine", "Front axle",
+              "Hydraulic pump", "Radiator", "Air cleaner", "Other"]
+FACTORY = Path(__file__).resolve().parent.parent / "sample_data" / "factory"
 BLUE, RED = "#2a78d6", "#d03b3b"
 
 
@@ -38,6 +42,20 @@ def recall(key, inputs):
     return result if saved_inputs == inputs else None
 
 
+def photo_input(title, key, factory_photos):
+    """Upload box, or one of our own plant photos. Returns (name, id, bytes) or None."""
+    ready = {name: FACTORY / file for name, file in factory_photos.items() if (FACTORY / file).exists()}
+    choice = st.selectbox("Photo", ["Upload my own", *ready], key=f"{key}_pick") if ready else None
+    if choice in ready:
+        return choice, choice, ready[choice].read_bytes()
+    file = st.file_uploader(title, type=["png", "jpg", "jpeg", "bmp"], key=key)
+    return (file.name, file.file_id, file.getvalue()) if file else None
+
+
+def show_picture(img, caption=None, width="stretch"):
+    st.image(cv2.cvtColor(img, cv2.COLOR_BGR2RGB), caption=caption, width=width)
+
+
 def line_chart(df, x, y, x_title, y_title, limit=None):
     """One line with hover, plus an optional dashed limit line."""
     base = alt.Chart(df).encode(
@@ -52,6 +70,22 @@ def line_chart(df, x, y, x_title, y_title, limit=None):
         chart += rule.mark_text(align="left", dx=4, dy=-7, color="gray").encode(
             y="limit:Q", x=alt.value(0), text="label")
     st.altair_chart(chart.properties(height=220), width="stretch")
+
+
+# ---------- assembly line ----------
+
+def line_tab():
+    st.subheader("The assembly line, step by step")
+    st.caption("From our visit to the Millat tractor assembly plant. Shows what each part is and which check helps there.")
+    if not FACTORY.exists():
+        st.info("The plant photos are not in this copy of the project (they are kept off GitHub).")
+    for number, (name, picture, what, risk, check) in enumerate(STATIONS, 1):
+        with st.container(border=True):
+            left, right = st.columns([1, 2])
+            if (FACTORY / picture).exists():
+                left.image(str(FACTORY / picture), width="stretch")
+            right.markdown(f"#### {number}. {name}\n{what}\n\n**What can go wrong:** {risk}")
+            right.markdown(f"**AssemVision:** {check}")
 
 
 # ---------- 1. bolts ----------
@@ -80,7 +114,7 @@ def bolt_tab():
     st.subheader("Bolt tightening check")
     st.caption("Checks that bolts were tightened in a cross (star) order. "
                "It does not measure torque, which a camera cannot see.")
-    source = st.radio("Input", ["Click bolts", "Upload bolt list (CSV)", "Upload video", "Photo (find bolts only)"],
+    source = st.radio("Input", ["Photo: are all nuts there?", "Click bolts", "Upload bolt list (CSV)", "Upload video"],
                       horizontal=True, key="bolt_source")
     positions, order, label = {}, [], source
 
@@ -97,7 +131,7 @@ def bolt_tab():
                 st.error(str(e))
             label = file.name
     else:
-        num_bolts = st.slider("Number of bolts", 4, 12, 8, key="bolt_count")
+        num_bolts = st.slider("Number of bolts (the crown wheel has 12)", 4, 16, 12, key="bolt_count")
         if source == "Click bolts":
             positions, order = click_bolts(num_bolts, "click")
         else:
@@ -147,19 +181,34 @@ def bolt_tab():
 
 
 def bolt_photo():
-    """Show the bolts the model finds in one photo. Nothing is judged or saved."""
-    st.caption("A single photo cannot show the tightening order, so there is no pass or fail here.")
-    file = st.file_uploader("Photo", type=["png", "jpg", "jpeg", "bmp"], key="bolt_photo")
-    if not file:
+    """Are all nuts on the crown wheel (or another round cover)?"""
+    st.caption("Looks for one nut at every place of the ring. A photo cannot show the tightening order, "
+               "the torque, or whether Loctite was used.")
+    photo = photo_input("Photo from above, one part filling the picture", "bolt_photo",
+                        {"Plant photo: crown wheel in the axle housing": "axle_housing_crown_wheel.jpg",
+                         "Plant photo: the same, seen from the side": "axle_housing_angled.jpg"})
+    expected = st.slider("Nuts expected", 5, 16, 12, key="nut_count")
+    if not photo:
         return
-    try:
-        img = sealant_check.load_image(file.getvalue())
-        found = bolt_detector.detect_objects(bolt_detector.load_model(), img)
-    except ValueError as e:
-        st.error(str(e))
+    name, photo_id, data = photo
+    inputs = (photo_id, expected)
+    if st.button("Check nuts", type="primary", key="nut_run"):
+        try:
+            result = nut_check.check_nuts(sealant_check.load_image(data), expected)
+        except ValueError as e:
+            st.error(str(e))
+            return
+        database.save_check("Nut count", "PASS" if result["passed"] else "FAIL",
+                            f"{name}: {result['found']} of {expected} nuts found",
+                            {"photo": name, "found": result["found"], "expected": expected})
+        remember("nut_result", inputs, result)
+    result = recall("nut_result", inputs)
+    if not result:
+        st.image(data, width=700)
         return
-    st.write(f"**Bolts found:** {sum(o[0] == bolt_detector.BOLT for o in found)}")
-    st.image(cv2.cvtColor(bolt_detector.draw_objects(img, found), cv2.COLOR_BGR2RGB), width=700)
+    show_verdict(result["passed"], result["problems"])
+    st.write(f"**Nuts found:** {result['found']} of {expected}")
+    show_picture(result["picture"], "Green = nut found, red circle = nothing found here, look again", 700)
 
 
 def run_trained_model(video, num_bolts):
@@ -189,6 +238,11 @@ def run_trained_model(video, num_bolts):
 
 def sealant_tab():
     st.subheader("Sealant bead check")
+    kind = st.radio("Joint", ["Round joint (rear axle housing)", "Other bead (measure width)"],
+                    horizontal=True, key="seal_kind")
+    if kind.startswith("Round"):
+        ring_tab()
+        return
     file = st.file_uploader("Photo of the sealant bead", type=["png", "jpg", "jpeg", "bmp"], key="seal_file")
     c1, c2, c3 = st.columns(3)
     colour = c1.radio("Bead colour", ["blue", "white"], horizontal=True, key="seal_colour")
@@ -236,6 +290,40 @@ def sealant_tab():
         line_chart(widths[::step], "position", "width", "Position along bead", "Width (px)", result["limit"])
 
 
+def ring_tab():
+    """Does the thin blue line go all the way round?"""
+    st.caption("Looks for places where the blue line is missing or very faint. "
+               "Studs, hands and glare can hide the line, so check a red part by eye.")
+    photo = photo_input("Photo of one round joint", "ring_photo",
+                        {"Plant photo: axle housing from above": "axle_housing_crown_wheel.jpg",
+                         "Plant photo: the same, seen from the side": "axle_housing_angled.jpg"})
+    c1, c2 = st.columns(2)
+    threshold = c1.slider("Colour threshold", 20, 120, 45, key="ring_threshold",
+                          help="Lower finds fainter sealant, but also other blue things.")
+    max_gap = c2.slider("Longest break allowed (degrees of the circle)", 5, 60, 12, key="ring_gap")
+    if not photo:
+        return
+    name, photo_id, data = photo
+    inputs = (photo_id, threshold, max_gap)
+    if st.button("Check sealant", type="primary", key="ring_run"):
+        try:
+            result = ring_sealant.check_ring(sealant_check.load_image(data), threshold, max_gap)
+        except ValueError as e:
+            st.error(str(e))
+            return
+        database.save_check("Sealant ring", "PASS" if result["passed"] else "FAIL",
+                            f"{name}: " + ("; ".join(result["problems"]) or "the line goes all the way round"),
+                            {"photo": name, "coverage_percent": round(result["coverage"], 1),
+                             "gaps_degrees": [length for _, length in result["gaps"]]})
+        remember("ring_result", inputs, result)
+    result = recall("ring_result", inputs)
+    if not result:
+        st.image(data, width=700)
+        return
+    show_verdict(result["passed"], result["problems"])
+    show_picture(result["picture"], "Green = sealant seen, red = missing or too faint, look again", 700)
+
+
 # ---------- 3. part IDs ----------
 
 @st.cache_resource(show_spinner="Loading EasyOCR (the first time downloads its models)...")
@@ -266,6 +354,8 @@ def part_photo(title, key):
 
 def part_tab():
     st.subheader("Crown wheel and pinion match")
+    st.caption("The two gears are made as a set and carry the same number. In the plant the numbers are "
+               "handwritten, and automatic reading often gets them wrong, so always check the number below.")
     left, right = st.columns(2)
     with left:
         crown = part_photo("Crown wheel", "crown")
@@ -340,49 +430,71 @@ def trace_tab():
 # ---------- 5. test rig ----------
 
 def rig_tab():
-    st.subheader("Test rig logger")
-    st.caption("Simulated data. No ESP32 is connected.")
+    st.subheader("Gearbox test rig logger")
+    st.caption("SIMULATED data, the real rig is not connected. The rig runs every gear at its own RPM. "
+               "Today those readings are not recorded; this is how a record could look.")
     state = st.session_state
     state.setdefault("rig_readings", [])
     state.setdefault("rig_running", False)
+    running = state["rig_running"]
 
-    c1, c2 = st.columns(2)
-    limit = c1.slider("Noise limit (dB)", 60, 100, 82, key="rig_limit")
-    faulty = c2.checkbox("Simulate a noisy gearbox (starts after 8 s)", key="rig_faulty")
+    c1, c2, c3 = st.columns(3)
+    gearbox = c1.text_input("Gearbox number", key="rig_gearbox", disabled=running).strip().upper()
+    limit = c2.slider("Noise limit (dB, made up)", 60, 100, 82, key="rig_limit", disabled=running)
+    faulty = c3.selectbox("Simulate a fault in", ["No fault", *rig_simulator.GEARS], key="rig_faulty",
+                          disabled=running)
+    with st.expander("Target RPM of every gear"):
+        st.caption("From the plant video. 3rd and 4th were hard to hear. Confirm all with Millat.")
+        targets = {gear: col.number_input(gear, 50, 3000, rpm, 50, key=f"rig_rpm_{gear}", disabled=running)
+                   for col, (gear, rpm) in zip(st.columns(4), rig_simulator.DEFAULT_RPM.items())}
+
+    seen = st.multiselect("Seen by the inspector (choose before the test ends)", rig_simulator.OBSERVATIONS,
+                          key="rig_seen")
+
+    def stop_and_save():
+        state["rig_running"] = False
+        result = rig_simulator.evaluate(state["rig_readings"], limit, targets, state["rig_seen"])
+        database.save_rig_run(
+            "PASS" if result["passed"] else "FAIL",
+            f"SIMULATED: gearbox {gearbox or 'without number'}: "
+            + ("; ".join(result["problems"]) or "all gears passed"),
+            {**result, "gearbox": gearbox, "noise_limit": limit, "simulated": True}, state["rig_readings"])
+        state["rig_result"] = (result, limit)
 
     start, stop, _ = st.columns([1, 1, 3])
-    if start.button("Start", type="primary", disabled=state["rig_running"], key="rig_start"):
+    if start.button("Start", type="primary", disabled=running, key="rig_start"):
         state["rig_readings"] = []
         state["rig_started"] = time.time()
         state["rig_running"] = True
         state.pop("rig_result", None)
         st.rerun()
-    if stop.button("Stop and save", disabled=not state["rig_running"], key="rig_stop"):
-        state["rig_running"] = False
-        result = rig_simulator.evaluate(state["rig_readings"], limit)
-        database.save_rig_run(
-            "PASS" if result["passed"] else "FAIL",
-            f"SIMULATED: peak noise {result['peak_noise_db']} dB (limit {limit}), "
-            f"{result['samples']} readings",
-            {**result, "noise_limit": limit, "simulated": True}, state["rig_readings"])
-        state["rig_result"] = (result, limit)
+    if stop.button("Stop and save", disabled=not running or not state["rig_readings"], key="rig_stop"):
+        stop_and_save()
         st.rerun()
 
     # Only this fragment reruns every second, not the whole page.
-    @st.fragment(run_every=1 if state["rig_running"] else None)
+    @st.fragment(run_every=1 if running else None)
     def live():
         readings = state["rig_readings"]
         if state["rig_running"]:
             seconds = time.time() - state["rig_started"]
+            if rig_simulator.gear_at(seconds) is None and readings:
+                stop_and_save()  # every gear has had its turn
+                st.rerun()
             if not readings or seconds - readings[-1]["seconds"] >= 0.8:
-                readings.append(rig_simulator.read_sample(seconds, faulty))
+                readings.append(rig_simulator.read_sample(
+                    seconds, targets, None if faulty == "No fault" else faulty))
+                if len(readings) == 1:
+                    st.rerun()  # switches the Stop button on
         if not readings:
-            st.info("Press Start to begin.")
+            st.info("Press Start. The test takes 40 seconds and saves itself.")
             return
         now = readings[-1]
+        for col, (name, value) in zip(st.columns(4), {
+                "Gear": now["gear"], "RPM": f"{now['rpm']:.0f}",
+                "Noise": f"{now['noise_db']:.1f} dB", "Current": f"{now['amps']:.1f} A"}.items()):
+            col.metric(name, value)
         a, b = st.columns(2)
-        a.metric("RPM", f"{now['rpm']:.0f}")
-        b.metric("Noise", f"{now['noise_db']:.1f} dB")
         df = pd.DataFrame(readings)
         with a:
             line_chart(df, "seconds", "rpm", "Time (s)", "RPM")
@@ -392,8 +504,9 @@ def rig_tab():
 
     live()
     if "rig_result" in state:
-        result, used_limit = state["rig_result"]
-        show_verdict(result["passed"], [f"Peak noise {result['peak_noise_db']} dB is above {used_limit} dB"])
+        result, _ = state["rig_result"]
+        show_verdict(result["passed"], result["problems"])
+        st.dataframe(pd.DataFrame(result["gears"]), hide_index=True, width="stretch")
 
 
 # ---------- 6. history ----------
@@ -421,6 +534,7 @@ st.title("AssemVision")
 st.caption("Assembly checks for Millat Tractors. Demo prototype.")
 
 TABS = {
+    "Assembly Line": line_tab,
     "1. Bolt Tightening Check": bolt_tab,
     "2. Sealant Bead Check": sealant_tab,
     "3. Part ID Match": part_tab,
