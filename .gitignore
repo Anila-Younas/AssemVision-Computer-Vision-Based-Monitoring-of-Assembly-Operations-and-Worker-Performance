@@ -4,6 +4,11 @@ __pycache__/
 .pytest_cache/
 venv/
 .venv/
+# pictures of mistakes, saved by the crown wheel monitor
+db/snapshots/
+# demo videos, made by training/make_gun_videos.py
+sample_data/crown_wheel_gun_*.webm
+sample_data/crown_wheel_single_*.webm
 # temporary database files
 db/*.db-*
 # training leftovers

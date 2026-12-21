@@ -13,7 +13,8 @@ STATIONS = [
     ("Crown wheel nuts", "crown_wheel_assembled.jpg",
      "The crown wheel is fixed with 12 nuts in a circle. The plant tightens them crosswise (one, then the opposite one).",
      "A nut is skipped, for example because its thread is damaged, or the order was wrong, so the wheel does not sit flat.",
-     "**Bolt Tightening Check** counts the 12 nuts in a photo and checks the crosswise order."),
+     "**Crown Wheel Monitor** watches the order live and warns at the first wrong nut. "
+     "**Bolt Tightening Check** counts the 12 nuts in a photo."),
     ("Loctite on the nuts", "loctite_visual_aid.jpg",
      "Loctite 270 is a glue that stops nuts from coming loose. The instruction board asks for it on at least 6 threads.",
      "Loctite is skipped. It cannot be seen later, because the part ends up inside the tractor.",

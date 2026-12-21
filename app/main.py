@@ -1,18 +1,22 @@
 """AssemVision demo. Run from the project root:  streamlit run app/main.py"""
+import io
 import sys
 import tempfile
 import time
+import wave
+from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import altair as alt
 import cv2
+import numpy as np
 import pandas as pd
 import streamlit as st
 
 from db import database
-from modules import (bolt_check, bolt_detector, nut_check, part_ocr, rig_simulator, ring_sealant,
+from modules import (bolt_check, bolt_detector, nut_check, nut_monitor, part_ocr, rig_simulator, ring_sealant,
                      sealant_check)
 from modules.plant_guide import STATIONS
 
@@ -86,6 +90,186 @@ def line_tab():
                 left.image(str(FACTORY / picture), width="stretch")
             right.markdown(f"#### {number}. {name}\n{what}\n\n**What can go wrong:** {risk}")
             right.markdown(f"**AssemVision:** {check}")
+
+
+# ---------- crown wheel monitor ----------
+
+SAMPLES = Path(__file__).resolve().parent.parent / "sample_data"
+GUN_DEMOS = {2: {"Correct order": "crown_wheel_gun_correct.webm",
+                 "Wrong order": "crown_wheel_gun_wrong_order.webm",
+                 "Two nuts skipped": "crown_wheel_gun_skipped.webm"},
+             1: {"Correct order": "crown_wheel_single_correct.webm",
+                 "Wrong order": "crown_wheel_single_wrong_order.webm"}}
+GUNS = {"Double gun (2 nuts at once)": 2, "Single gun or torque wrench (1 nut at a time)": 1}
+
+
+@st.cache_data
+def alarm_sound(number):
+    """Three short beeps as a WAV file. Streamlit needs every alarm of a run to be a different file."""
+    rate = 16000
+    beep = np.sin(2 * np.pi * 880 * np.arange(int(rate * 0.18)) / rate)
+    sound = np.concatenate([beep, np.zeros(int(rate * 0.1))] * 3 + [np.zeros(number)])
+    file = io.BytesIO()
+    with wave.open(file, "wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(rate)
+        out.writeframes((sound * 20000).astype(np.int16).tobytes())
+    return file.getvalue()
+
+
+def save_wheel(run):
+    """Close the current wheel of a run: verdict, history row, and a place in the results list."""
+    checker = run["monitor"].checker
+    if not checker.log or run["saved"]:
+        return
+    run["saved"] = True
+    result = checker.result()
+    order = ", ".join("+".join(map(str, e["nuts"])) for e in checker.log)
+    database.save_check(
+        "Crown wheel nuts", "PASS" if result["passed"] else "FAIL",
+        f"{run['label']}: " + ("; ".join(result["problems"]) or "all nuts in the right order"),
+        {"order": order, "problems": result["problems"], "steps": result["steps"],
+         "source": run["label"], "pictures": run["pictures"]})
+    st.session_state.setdefault("nut_results", []).insert(
+        0, (datetime.now().strftime("%H:%M:%S"), run["label"], result, run.get("last")))
+
+
+def save_picture(picture):
+    folder = Path(database.DEFAULT_PATH).parent / "snapshots"
+    folder.mkdir(exist_ok=True)
+    path = folder / f"wrong_order_{datetime.now():%Y%m%d_%H%M%S_%f}.jpg"
+    cv2.imwrite(str(path), picture)
+    return f"db/snapshots/{path.name}"
+
+
+def step_table(log):
+    return pd.DataFrame([{"Step": i, "Nuts": " + ".join(map(str, e["nuts"])), "Result": e["status"].upper(),
+                          "Seconds": e["seconds"]} for i, e in enumerate(log, 1)])
+
+
+def watch_wheels(frames, run):
+    """Show the frames and raise the alarm as soon as something is wrong."""
+    monitor = run["monitor"]
+    left, right = st.columns([3, 2])
+    screen, banner, sound, table = left.empty(), right.empty(), right.empty(), right.empty()
+    banner.info("Looking for a wheel with all its nuts visible...")
+    found = False
+    for now, frame in frames:
+        entry, gone = monitor.step(frame, now)
+        checker = monitor.checker
+        if monitor.nuts and not found:
+            found = True
+            banner.info("Wheel found. Waiting for the first nut.")
+        picture = monitor.draw(frame)
+        run["last"] = cv2.cvtColor(picture, cv2.COLOR_BGR2RGB)
+        screen.image(run["last"], width="stretch")
+        if entry:
+            if entry["status"] == "wrong":
+                banner.error(f"**STOP. {entry['message']}**", icon="🚨")
+                run["pictures"].append(save_picture(picture))
+                run["alarms"] = run.get("alarms", 0) + 1
+                sound.audio(alarm_sound(run["alarms"]), format="audio/wav", autoplay=True)
+            elif entry["status"] == "again":
+                banner.warning(entry["message"])
+            else:
+                following = " or ".join(nut_monitor.names(s) for s in checker.expected())
+                banner.success(f"{entry['message']}." + (f" Next: {following}." if following else ""))
+            table.dataframe(step_table(checker.log), hide_index=True, width="stretch")
+            if checker.finished:
+                save_wheel(run)
+        if gone:  # the wheel was taken away, so get ready for the next one
+            save_wheel(run)
+            monitor.reset()
+            run.update(saved=False, pictures=[])
+            found = False
+            banner.info("Waiting for the next wheel...")
+
+
+@st.fragment
+def monitor_tab():
+    st.subheader("Crown wheel nuts: live order check")
+    st.caption("Watches the wheel while it is being tightened and raises an alarm at the first wrong nut. "
+               "It does not measure torque. The camera must look from above and must not move.")
+    state = st.session_state
+    if state.get("nut_run"):  # Stop was pressed, or something else on the page was clicked
+        save_wheel(state.pop("nut_run"))
+        if not state.get("nut_start"):
+            st.rerun()  # the whole page, so that the History tab shows it too
+
+    spindles = GUNS[st.radio("Gun", list(GUNS), horizontal=True, key="nut_tool")]
+    source = st.radio("Watch", ["Demo video", "My own video", "Camera"], horizontal=True, key="nut_source")
+    video = camera = None
+    if source == "Demo video":
+        demo = st.selectbox("Demo", list(GUN_DEMOS[spindles]), key="nut_demo")
+        st.caption("Real wheel photo from the plant, but the gun is drawn on it. Shows how the check works, "
+                   "not how well it sees the real gun.")
+        label = f"DEMO (drawn gun), {demo}"
+    elif source == "My own video":
+        video = st.file_uploader("Video", type=["mp4", "mov", "avi", "webm"], key="nut_video")
+        label = video.name if video else ""
+    else:
+        camera = st.text_input("Camera number, or the address of a network camera", "0", key="nut_camera",
+                               help="0 is the first webcam. A phone with an IP camera app gives an address like "
+                                    "http://192.168.1.5:8080/video")
+        label = "Camera"
+
+    with st.expander("Settings"):
+        count = st.number_input("Number of nuts", 5, 20, 12, key="nut_number",
+                                help="The Millat crown wheel has 12. Change it to try videos of other wheels.")
+        text = st.text_input("Required order (temporary, until Millat confirms it)",
+                             "-".join(map(str, nut_monitor.default_order(count))), key=f"nut_order_{count}")
+        c1, c2 = st.columns(2)
+        rounds = c1.number_input("Rounds", 1, 4, 1, key="nut_rounds")
+        seconds = c2.slider("Seconds on a nut to count as tightened", 0.3, 3.0, 0.6, 0.1, key="nut_seconds")
+        anywhere = st.checkbox("The worker may start at any nut", True, key="nut_anywhere",
+                               help="Nuts have no painted numbers, so normally only the pattern matters. "
+                                    "Untick it if the job must start at the top nut.")
+
+    start, stop, _ = st.columns([1, 1, 3])
+    started = start.button("Start", type="primary", key="nut_start", disabled=source == "My own video" and not video)
+    stop.button("Stop", key="nut_stop")
+    if started:
+        path = None
+        try:
+            order = nut_monitor.parse_order(text, count)
+            monitor = nut_monitor.WheelMonitor(bolt_detector.load_model(), order, spindles, rounds,
+                                               anywhere, seconds)
+            if camera is not None:
+                frames = nut_monitor.camera_frames(camera)
+            elif video:
+                with tempfile.NamedTemporaryFile(delete=False, suffix=Path(video.name).suffix) as file:
+                    file.write(video.getvalue())
+                path = Path(file.name)
+                frames = nut_monitor.video_frames(path)
+            else:
+                if not (SAMPLES / GUN_DEMOS[spindles][demo]).exists():
+                    raise ValueError("The demo videos are not on this computer yet. Make them once with: "
+                                     "python training/make_gun_videos.py")
+                frames = nut_monitor.video_frames(SAMPLES / GUN_DEMOS[spindles][demo])
+            state["nut_run"] = run = {"monitor": monitor, "label": label, "pictures": [], "saved": False}
+            try:
+                watch_wheels(frames, run)
+            finally:
+                frames.close()  # lets go of the camera or the file
+            save_wheel(state.pop("nut_run"))
+            if run["saved"] or monitor.nuts is not None:
+                st.rerun()
+            st.warning("No wheel with all its nuts visible was found. Film it from above, filling most of the picture.")
+        except ValueError as e:
+            state.pop("nut_run", None)
+            st.error(str(e))
+        finally:
+            if path:
+                path.unlink(missing_ok=True)
+
+    for i, (when, name, result, picture) in enumerate(state.get("nut_results", [])[:5]):
+        st.write(f"**{when}** {name}")
+        show_verdict(result["passed"], result["problems"])
+        if i == 0:
+            left, right = st.columns([3, 2])
+            left.image(picture, width="stretch", caption="Green = right order, red = wrong, others = not tightened")
+            right.dataframe(step_table(result["steps"]), hide_index=True, width="stretch")
 
 
 # ---------- 1. bolts ----------
@@ -535,6 +719,7 @@ st.caption("Assembly checks for Millat Tractors. Demo prototype.")
 
 TABS = {
     "Assembly Line": line_tab,
+    "Crown Wheel Monitor": monitor_tab,
     "1. Bolt Tightening Check": bolt_tab,
     "2. Sealant Bead Check": sealant_tab,
     "3. Part ID Match": part_tab,
